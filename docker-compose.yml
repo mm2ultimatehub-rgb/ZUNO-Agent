@@ -1,0 +1,36 @@
+services:
+  zuno-evolve:
+    build: .
+    container_name: zuno-evolve
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    ports:
+      - "8787:8787"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8787
+      AI_PROVIDER: ollama
+      OLLAMA_URL: http://ollama:11434
+      AI_MODEL: qwen2.5-coder:3b
+      ZUNO_ACCESS_TOKEN: ${ZUNO_ACCESS_TOKEN:?Set ZUNO_ACCESS_TOKEN in .env before starting}
+      ZUNO_WORKSPACE_DIR: /workspace
+      ZUNO_DATA_DIR: /app/.zuno-data
+      CLIENT_ORIGIN: http://localhost:8787
+      CLIENT_ORIGINS: ${CLIENT_ORIGINS:-}
+    volumes:
+      - zuno_data:/app/.zuno-data
+      - ./workspace:/workspace
+  ollama:
+    image: ollama/ollama:latest
+    container_name: zuno-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+
+volumes:
+  zuno_data:
+  ollama_models:

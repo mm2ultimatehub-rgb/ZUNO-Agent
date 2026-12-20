@@ -6,9 +6,9 @@ import {
   ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wifi, WifiOff, X, Zap,
 } from 'lucide-react';
 import {
-  approveProposal, checkHealth, getAgentActivity, getApiBaseUrl, getEvolutionStatus,
+  approveProposal, applyWorkspaceProposal, checkHealth, getAgentActivity, getApiAccessToken, getApiBaseUrl, getEvolutionStatus, rollbackWorkspaceProposal,
   getMemoryStatus, getRepositoryFile, getRepositoryTree, listRepositories,
-  sendChat, setApiBaseUrl, submitLearningFeedback,
+  sendChat, setApiAccessToken, setApiBaseUrl, submitLearningFeedback,
 } from './lib/api';
 import type {
   AgentActivity, ApprovalResponse, ChangeProposal, ChatMessage, HealthResponse,
@@ -74,6 +74,7 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [serverUrl, setServerUrl] = useState(getApiBaseUrl);
+  const [serverToken, setServerToken] = useState(getApiAccessToken);
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [repositoriesLoading, setRepositoriesLoading] = useState(false);
   const [repositoriesLoaded, setRepositoriesLoaded] = useState(false);
@@ -220,13 +221,37 @@ export default function App() {
     setApprovingId(proposal.id);
     setProposals((current) => current.map((item) => item.id === proposal.id ? { ...item, approvalError: undefined } : item));
     try {
-      const result: ApprovalResponse = await approveProposal(proposal.id);
-      setProposals((current) => current.map((item) => item.id === proposal.id
-        ? { ...item, status: 'approved', pullRequestUrl: result.pullRequestUrl, pullRequestCreated: result.pullRequestCreated }
-        : item));
+      if (proposal.kind === 'workspace') {
+        const result = await applyWorkspaceProposal(proposal.id);
+        setProposals((current) => current.map((item) => item.id === proposal.id
+          ? { ...item, status: 'approved', backupId: result.backupId }
+          : item));
+      } else {
+        const result: ApprovalResponse = await approveProposal(proposal.id);
+        setProposals((current) => current.map((item) => item.id === proposal.id
+          ? { ...item, status: 'approved', pullRequestUrl: result.pullRequestUrl, pullRequestCreated: result.pullRequestCreated }
+          : item));
+      }
     } catch (error) {
       setProposals((current) => current.map((item) => item.id === proposal.id
         ? { ...item, approvalError: error instanceof Error ? error.message : 'Onay başarısız.' }
+        : item));
+    } finally {
+      setApprovingId(null);
+    }
+  }
+
+  async function rollbackChange(proposal: ChangeProposal) {
+    setApprovingId(proposal.id);
+    setProposals((current) => current.map((item) => item.id === proposal.id ? { ...item, rollbackError: undefined } : item));
+    try {
+      await rollbackWorkspaceProposal(proposal.id);
+      setProposals((current) => current.map((item) => item.id === proposal.id
+        ? { ...item, rolledBack: true }
+        : item));
+    } catch (error) {
+      setProposals((current) => current.map((item) => item.id === proposal.id
+        ? { ...item, rollbackError: error instanceof Error ? error.message : 'Geri alma başarısız.' }
         : item));
     } finally {
       setApprovingId(null);
@@ -247,6 +272,7 @@ export default function App() {
     }
     try {
       setApiBaseUrl(value);
+      setApiAccessToken(serverToken.trim());
       window.location.reload();
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Sunucu adresi kaydedilemedi.');
@@ -331,12 +357,15 @@ export default function App() {
                 ))}
                 {proposals.map((proposal) => (
                   <article className="proposal-card" key={proposal.id}>
-                    <div className="proposal-head"><span className="proposal-icon"><Github size={17} /></span><div><b>Kod değişikliği önerisi</b><small>{proposal.fullName} · {proposal.path}</small></div><span className={`proposal-state ${proposal.status}`}>{proposal.status === 'approved' ? 'Onaylandı' : 'İnceleme gerekli'}</span></div>
+                    <div className="proposal-head"><span className="proposal-icon"><Github size={17} /></span><div><b>Kod değişikliği önerisi</b><small>{proposal.fullName} · {proposal.path}</small></div><span className={`proposal-state ${proposal.status}`}>{proposal.status === 'approved' ? (proposal.kind === 'workspace' ? 'Yerel olarak uygulandı' : 'Onaylandı') : 'İnceleme gerekli'}</span></div>
                     <p>{proposal.summary}</p>
                     <details><summary>Dosya değişikliğini incele</summary><div className="diff-grid"><div><small>ÖNCEKİ</small><pre>{proposal.originalContent || 'Yeni dosya'}</pre></div><div><small>ÖNERİLEN</small><pre>{proposal.proposedContent}</pre></div></div></details>
                     {proposal.approvalError && <div className="inline-error"><AlertCircle size={14} />{proposal.approvalError}</div>}
+                    {proposal.rollbackError && <div className="inline-error"><AlertCircle size={14} />{proposal.rollbackError}</div>}
                     {proposal.status === 'approved' ? (
-                      <a className="primary-link" href={proposal.pullRequestUrl} target="_blank" rel="noreferrer">Pull Request'i aç <ArrowUpRight size={15} /></a>
+                      proposal.kind === 'workspace'
+                        ? <div className="local-patch-done"><span className="primary-link"><CheckCircle2 size={15} /> {proposal.rolledBack ? 'Yerel değişiklikler geri alındı' : 'Yerel dosyalar uygulandı · yedek alındı'}</span>{!proposal.rolledBack && <button className="quiet-button" disabled={approvingId === proposal.id} onClick={() => void rollbackChange(proposal)}>{approvingId === proposal.id ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />} Geri al</button>}</div>
+                        : <a className="primary-link" href={proposal.pullRequestUrl} target="_blank" rel="noreferrer">Pull Request'i aç <ArrowUpRight size={15} /></a>
                     ) : (
                       <button className="approve-button" disabled={approvingId === proposal.id} onClick={() => void approveChange(proposal)}>
                         {approvingId === proposal.id ? <LoaderCircle size={15} className="spin" /> : <CheckCircle2 size={15} />} Öneriyi onayla ve PR oluştur
@@ -415,6 +444,9 @@ export default function App() {
               <label htmlFor="server-url">ZUNO sunucu adresi</label>
               <p>Android cihazını PC'de çalışan aynı AI çekirdeğine bağlamak için sunucunun HTTPS adresini veya aynı Wi-Fi ağındaki PC adresini gir.</p>
               <input id="server-url" value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} placeholder="http://192.168.1.20:8787" autoCapitalize="none" autoCorrect="off" />
+              <label htmlFor="server-token" className="token-label">ZUNO erişim token'ı</label>
+              <input id="server-token" type="password" value={serverToken} onChange={(event) => setServerToken(event.target.value)} placeholder="Sunucudaki ZUNO_ACCESS_TOKEN" autoCapitalize="none" autoCorrect="off" />
+              <small className="token-hint">Token bu tarayıcı oturumunda saklanır ve API isteklerinde Bearer token olarak kullanılır.</small>
               <button className="primary-button" type="submit">Kaydet ve yeniden bağlan</button>
             </form>
             <div className="setting-status"><span>AI sağlayıcısı</span><b>{health?.provider || 'Bilinmiyor'} · {health?.model || 'Model yok'}</b></div>

@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.zuno.agent',
-  appName: 'ZUNO',
+  appId: 'com.zuno.evolve',
+  appName: 'ZUNO EVOLVE',
   webDir: 'dist',
 };
 
