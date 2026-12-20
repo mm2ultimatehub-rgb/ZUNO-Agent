@@ -1,4 +1,4 @@
-import { readdir, readFile, lstat, realpath } from 'node:fs/promises';
+import { mkdir, readdir, readFile, lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { config } from '../config';
 
@@ -14,6 +14,7 @@ function assertInside(root: string, target: string): void {
 }
 
 async function workspaceRoot(): Promise<string> {
+  await mkdir(config.workspaceDir, { recursive: true });
   return realpath(resolve(config.workspaceDir));
 }
 
@@ -34,9 +35,8 @@ async function walk(directory: string, root: string, output: Array<{ path: strin
   const entries = await readdir(directory, { withFileTypes: true });
   for (const entry of entries) {
     if (output.length >= 500) break;
-    if (entry.name.startsWith('.') && entry.name !== '.github') continue;
     if (entry.isDirectory()) {
-      if (blockedDirectories.has(entry.name)) continue;
+      if (blockedDirectories.has(entry.name) || (entry.name.startsWith('.') && entry.name !== '.github')) continue;
       await walk(resolve(directory, entry.name), root, output, depth + 1);
       continue;
     }
@@ -45,7 +45,7 @@ async function walk(directory: string, root: string, output: Array<{ path: strin
     const extension = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
     if (!textExtensions.has(extension)) continue;
     const metadata = await lstat(filePath);
-    if (metadata.size > MAX_FILE_BYTES) continue;
+    if (metadata.isSymbolicLink() || metadata.size > MAX_FILE_BYTES) continue;
     output.push({ path: relative(root, filePath).split(sep).join('/'), size: metadata.size });
   }
 }
@@ -60,7 +60,7 @@ export async function listWorkspaceFiles(): Promise<{ root: string; files: Array
 export async function readWorkspaceFile(path: string): Promise<{ path: string; size: number; content: string }> {
   const { root, target } = await safeTarget(path);
   const metadata = await lstat(target);
-  if (!metadata.isFile() || metadata.size > MAX_FILE_BYTES) {
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > MAX_FILE_BYTES) {
     throw new Error('The workspace file must be a regular text file no larger than 100 KB.');
   }
   const extension = target.slice(target.lastIndexOf('.')).toLowerCase();

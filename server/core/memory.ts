@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { config } from '../config';
 
@@ -60,15 +60,22 @@ async function loadState(): Promise<MemoryState> {
   return state;
 }
 
-async function persist(next: MemoryState): Promise<void> {
-  writeQueue = writeQueue.then(async () => {
+async function updateState(mutator: (current: MemoryState) => MemoryState): Promise<MemoryState> {
+  let updated: MemoryState | undefined;
+  const operation = writeQueue.catch(() => undefined).then(async () => {
+    const current = await loadState();
+    const next = mutator(current);
     await mkdir(dirname(memoryFile), { recursive: true });
     const temporary = `${memoryFile}.tmp`;
     await writeFile(temporary, JSON.stringify(next, null, 2), 'utf8');
-    const { rename } = await import('node:fs/promises');
     await rename(temporary, memoryFile);
+    state = next;
+    updated = next;
   });
-  await writeQueue;
+  writeQueue = operation;
+  await operation;
+  if (!updated) throw new Error('Memory persistence did not complete.');
+  return updated;
 }
 
 function terms(input: string): Set<string> {
@@ -85,7 +92,6 @@ export function scoreMemory(query: string, text: string): number {
 }
 
 export async function recordTurn(input: MemoryTurnInput): Promise<string> {
-  const current = await loadState();
   const userText = [...input.messages].reverse().find((item) => item.role === 'user')?.content || '';
   const turn: MemoryTurn = {
     id: randomUUID(),
@@ -94,9 +100,7 @@ export async function recordTurn(input: MemoryTurnInput): Promise<string> {
     assistantText: input.answer.slice(0, 20000),
     context: input.messages.slice(-8).map((item) => ({ role: item.role, content: item.content.slice(0, 6000) })),
   };
-  const next = { ...current, turns: [...current.turns, turn].slice(-500) };
-  await persist(next);
-  state = next;
+  await updateState((current) => ({ ...current, turns: [...current.turns, turn].slice(-500) }));
   return turn.id;
 }
 
@@ -115,26 +119,27 @@ export async function recordFeedback(input: {
   rating: 'helpful' | 'not_helpful';
   note?: string;
 }): Promise<MemoryLesson> {
-  const current = await loadState();
-  const source = current.turns.find((turn) => turn.id === input.turnId);
-  if (!source) throw new Error('The referenced conversation turn was not found in memory.');
-  const note = (input.note || '').trim().slice(0, 1000);
-  const lessonText = note
-    ? input.rating === 'helpful' ? `Keep doing this: ${note}` : `Avoid this in future responses: ${note}`
-    : input.rating === 'helpful'
-      ? 'The user marked this response as helpful. Preserve the approach used for similar tasks.'
-      : 'The user marked this response as not helpful. Re-check assumptions and ask for clearer evidence on similar tasks.';
-  const lesson: MemoryLesson = {
-    id: randomUUID(),
-    createdAt: new Date().toISOString(),
-    sourceTurnId: input.turnId,
-    rating: input.rating,
-    note,
-    lesson: lessonText,
-  };
-  const next = { ...current, lessons: [...current.lessons, lesson].slice(-500) };
-  await persist(next);
-  state = next;
+  let lesson: MemoryLesson | undefined;
+  await updateState((current) => {
+    const source = current.turns.find((turn) => turn.id === input.turnId);
+    if (!source) throw new Error('The referenced conversation turn was not found in memory.');
+    const note = (input.note || '').trim().slice(0, 1000);
+    const lessonText = note
+      ? input.rating === 'helpful' ? `Keep doing this: ${note}` : `Avoid this in future responses: ${note}`
+      : input.rating === 'helpful'
+        ? 'The user marked this response as helpful. Preserve the approach used for similar tasks.'
+        : 'The user marked this response as not helpful. Re-check assumptions and ask for clearer evidence on similar tasks.';
+    lesson = {
+      id: randomUUID(),
+      createdAt: new Date().toISOString(),
+      sourceTurnId: input.turnId,
+      rating: input.rating,
+      note,
+      lesson: lessonText,
+    };
+    return { ...current, lessons: [...current.lessons, lesson].slice(-500) };
+  });
+  if (!lesson) throw new Error('Could not create the feedback lesson.');
   return lesson;
 }
 

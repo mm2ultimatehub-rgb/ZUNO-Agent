@@ -17,8 +17,8 @@ export async function requestModel(messages: ProviderMessage[], tools: readonly 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (!local) headers.Authorization = `Bearer ${config.apiKey}`;
   const body = local
-    ? { model: config.model, stream: false, messages, tools }
-    : { model: config.model, temperature: 0.2, messages, tools, tool_choice: 'auto' };
+    ? { model: config.model, stream: false, messages, ...(tools.length ? { tools } : {}) }
+    : { model: config.model, temperature: 0.2, messages, ...(tools.length ? { tools, tool_choice: 'auto' } : {}) };
   const response = await fetch(endpoint, {
     method: 'POST',
     headers,

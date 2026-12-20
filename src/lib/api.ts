@@ -45,6 +45,22 @@ export async function checkHealth(): Promise<HealthResponse> {
   return readJson<HealthResponse>(await fetch(apiUrl('/api/health')));
 }
 
+export async function getMemoryStatus(): Promise<{ turnCount: number; lessonCount: number; latestTurnAt: string | null }> {
+  return readJson(await fetch(apiUrl('/api/memory'), { cache: 'no-store' }));
+}
+
+export async function getEvolutionStatus(): Promise<Record<string, unknown>> {
+  return readJson(await fetch(apiUrl('/api/evolution'), { cache: 'no-store' }));
+}
+
+export async function submitLearningFeedback(turnId: string, rating: 'helpful' | 'not_helpful', note = ''): Promise<{ saved: boolean }> {
+  return readJson(await fetch(apiUrl('/api/learning/feedback'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ turnId, rating, note }),
+  }));
+}
+
 export async function listRepositories(): Promise<Repository[]> {
   const data = await readJson<{ repositories: Repository[] }>(await fetch(apiUrl('/api/github/repos')));
   return data.repositories;
