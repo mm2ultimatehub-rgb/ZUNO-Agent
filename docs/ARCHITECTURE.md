@@ -2,7 +2,7 @@
 
 ## Web-first product shape
 
-The responsive website is the primary product surface. It is served by the Node API in local/Docker deployments, and can also be built as static assets for Cloudflare Pages. The Android Capacitor shell is a later client of the same API; it does not contain a separate AI brain.
+The responsive website is the primary product surface. It is served by the Node API in local/Docker deployments, and can also be built as static assets for Cloudflare Workers Static Assets. The Android Capacitor shell is a later client of the same API; it does not contain a separate AI brain.
 
 The model runtime, memory, and editable project workspace live on the PC or server that runs the API. A browser on another device connects to that host using the configured API URL and access token.
 
@@ -54,4 +54,4 @@ This release improves behavior through persistent experience retrieval and expli
 ## Website deployment
 
 - Local/Docker: the Node service serves both the website and API.
-- Cloudflare Pages: static web client only; the API and Ollama remain on a PC or server. Configure the exact website origin in `CLIENT_ORIGIN` or `CLIENT_ORIGINS`.
+- Cloudflare Workers Static Assets: static web client only; the API and Ollama remain on a PC or server. Configure the exact website origin in `CLIENT_ORIGIN` or `CLIENT_ORIGINS`.

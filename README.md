@@ -13,7 +13,7 @@ A web-first, local-first AI software engineering workspace. The responsive websi
 - Explicit approval before local changes are applied.
 - Per-proposal backups and guarded rollback.
 - Token-protected API access when bound to a network interface.
-- Responsive website, Docker deployment, and optional Cloudflare Pages static-site deployment.
+- Responsive website, Docker deployment, and optional Cloudflare Workers Static Assets static-site deployment.
 
 ## Honest limitations
 
@@ -51,17 +51,17 @@ Open `http://localhost:8787` and enter the same token in Settings. The container
 
 With the phone and PC on the same trusted Wi-Fi network, open `http://PC-LAN-IP:8787` on the phone and enter the access token. Do not expose this plain-HTTP setup to the public internet. For remote use, put the API behind HTTPS and an authenticated reverse proxy or private VPN.
 
-## Deploy the public website to Cloudflare Pages
+## Deploy the public website to Cloudflare Workers Static Assets
 
 The website build is static and can be deployed separately from the AI API:
 
-1. Create a Cloudflare Pages project.
+1. Create a Cloudflare Workers Static Assets project.
 2. Add GitHub secret `CLOUDFLARE_API_TOKEN`.
 3. Add GitHub secret `CLOUDFLARE_ACCOUNT_ID`.
-4. Add repository variable `CLOUDFLARE_PAGES_PROJECT`.
+4. No separate Pages project variable is required; `wrangler.toml` supplies the Worker name.
 5. Run the GitHub Actions workflow **Deploy ZUNO EVOLVE website**.
 
-Cloudflare Pages hosts only the website. Ollama, API, memory, and workspace remain on your PC or server. Set the API URL and access token in website Settings. See [web deployment guide](docs/WEB-FIRST-DEPLOYMENT.md).
+Cloudflare Workers Static Assets hosts only the website. Ollama, API, memory, and workspace remain on your PC or server. Set the API URL and access token in website Settings. See [web deployment guide](docs/WEB-FIRST-DEPLOYMENT.md).
 
 ## Environment
 

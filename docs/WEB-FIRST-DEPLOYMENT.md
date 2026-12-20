@@ -1,6 +1,6 @@
 # ZUNO EVOLVE — Web-first deployment
 
-The first product surface is the responsive website. The Android wrapper is a later client of the same API and is not required to use the website.
+The responsive website is the first product surface. The Android wrapper is a later companion client; it uses the same API and AI core.
 
 ## Local PC website (recommended first run)
 
@@ -19,21 +19,22 @@ Connect the phone and PC to the same trusted Wi-Fi network. Find the PC's privat
 
 Only use this over a trusted private network. Do not forward port 8787 to the public internet or share the token. For internet access, put the API behind HTTPS and an authenticated reverse proxy or private VPN. Set `CLIENT_ORIGIN` / `CLIENT_ORIGINS` to the exact website origin.
 
-## Cloudflare Pages website
+## Deploy the public website to Cloudflare Workers Static Assets
 
-The repository contains `wrangler.toml` and a manual GitHub Actions deployment workflow. Configure these GitHub values first:
+This project uses Wrangler and Workers Static Assets for the static SPA. The repository includes `wrangler.toml` and a manual GitHub Actions deployment workflow.
 
-- Secret `CLOUDFLARE_API_TOKEN` with Cloudflare Pages edit permission.
-- Secret `CLOUDFLARE_ACCOUNT_ID`.
-- Repository variable `CLOUDFLARE_PAGES_PROJECT` set to an existing Pages project name.
+Configure these GitHub repository secrets:
 
-Then run **Actions → Deploy ZUNO EVOLVE website → Run workflow** from the chosen branch.
+- `CLOUDFLARE_API_TOKEN` with the least-privilege **Edit Cloudflare Workers** permission for the target account.
+- `CLOUDFLARE_ACCOUNT_ID`.
 
-Cloudflare Pages hosts the static web client only. The AI API, local Ollama model, persistent memory, and project workspace still run on a PC or server. Configure the website's server URL and access token in Settings. A Cloudflare Pages deployment does not itself host Ollama.
+Then run **Actions → Deploy ZUNO EVOLVE website → Run workflow** from the branch you want to deploy. The workflow runs tests, builds `dist/`, and runs `wrangler deploy`. The Worker name is `zuno-evolve-site`; Cloudflare provides its `workers.dev` URL unless you attach a custom domain.
+
+Cloudflare hosts only the static web client. The AI API, Ollama model, persistent memory, and editable project workspace remain on a PC or server. Configure that API URL and its access token in the website Settings. A Workers Static Assets deployment does not run Ollama or the Node API.
 
 ## Local workspace patches
 
-Put a project inside the configured `ZUNO_WORKSPACE_DIR` (default `workspace/`). ZUNO can list and read supported source files and prepare up to eight file changes in one proposal. Nothing is written until the user reviews and approves the proposal in the website. Each approved patch is backed up; rollback is available only while the affected files have not been changed again.
+Place a project inside the configured `ZUNO_WORKSPACE_DIR` (default `workspace/`). ZUNO can list and read supported source files and prepare up to eight file changes in one proposal. Nothing is written until the user reviews and approves the proposal in the website. Each approved patch is backed up; rollback is available only while the affected files have not been changed again and the same API process is still running.
 
 ## Security notes
 
