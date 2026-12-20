@@ -1,447 +1,461 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
-  Activity, ArrowLeft, ArrowUp, Bot, Check, ChevronDown, CircleHelp, Code2,
-  Command, Cpu, FolderGit2, Gauge, Github, Layers3, Menu, MessageSquare,
-  CheckCircle2, ExternalLink, FileCode2, FileText, GitPullRequest, Globe, Lock, MoreHorizontal, Paperclip, Plus, Radio, RefreshCw, Search, Settings2, ShieldCheck, Sparkles,
-  X, Zap, Mic, Volume2, VolumeX,
+  Activity, AlertCircle, ArrowUpRight, BrainCircuit, CheckCircle2, ChevronLeft,
+  ChevronRight, Code2, Database, FileCode2, FileText, FolderGit2, FolderOpen,
+  Github, LoaderCircle, MessageSquare, Plus, RefreshCw, Send, Settings,
+  ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wifi, WifiOff, X, Zap,
 } from 'lucide-react';
-import { approveProposal, checkHealth, getAgentActivity, getApiBaseUrl, setApiBaseUrl, getRepositoryFile, getRepositoryTree, listRepositories, sendChat } from './lib/api';
-import type { AgentActivity, ChangeProposal, ChatMessage, Repository, RepositoryEntry } from './types';
+import {
+  approveProposal, applyWorkspaceProposal, checkHealth, getAgentActivity, getApiAccessToken, getApiBaseUrl, getEvolutionStatus, rollbackWorkspaceProposal,
+  getMemoryStatus, getRepositoryFile, getRepositoryTree, listRepositories,
+  sendChat, setApiAccessToken, setApiBaseUrl, submitLearningFeedback,
+} from './lib/api';
+import type {
+  AgentActivity, ApprovalResponse, ChangeProposal, ChatMessage, HealthResponse,
+  Repository, RepositoryEntry,
+} from './types';
 
-const starterPrompts = [
-  { icon: Code2, title: 'Build a feature', detail: 'Plan and implement a new capability' },
-  { icon: Search, title: 'Understand this codebase', detail: 'Explore architecture and key files' },
-  { icon: ShieldCheck, title: 'Review for issues', detail: 'Find bugs and security risks' },
+type Panel = 'chat' | 'projects' | 'memory' | 'activity';
+interface ChatEntry extends ChatMessage {
+  memoryTurnId?: string;
+  feedback?: 'helpful' | 'not_helpful';
+}
+interface MemoryStatus {
+  turnCount: number;
+  lessonCount: number;
+  latestTurnAt: string | null;
+  lessons: Array<{ id: string; createdAt: string; rating: 'helpful' | 'not_helpful'; lesson: string; note: string }>;
+}
+interface EvolutionStatus {
+  mode?: string;
+  automaticCodeMutation?: boolean;
+  reviewRequired?: boolean;
+  capabilities?: string[];
+  limitations?: string[];
+}
+const panelItems: Array<{ id: Panel; label: string; icon: typeof MessageSquare }> = [
+  { id: 'chat', label: 'AI Developer', icon: MessageSquare },
+  { id: 'projects', label: 'Projeler', icon: FolderGit2 },
+  { id: 'memory', label: 'Hafıza & Öğrenme', icon: BrainCircuit },
+  { id: 'activity', label: 'Aktivite', icon: Activity },
 ];
 
-function makeMessage(role: ChatMessage['role'], content: string): ChatMessage {
+function createMessage(role: ChatMessage['role'], content: string): ChatEntry {
   return { id: crypto.randomUUID(), role, content };
 }
-
-interface StoredSession {
-  id: string;
-  title: string;
-  updatedAt: number;
-  messages: ChatMessage[];
-}
-
-function loadStoredSessions(): StoredSession[] {
+function readLocalMessages(): ChatEntry[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem('zuno:sessions') || '[]');
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((session): session is StoredSession =>
-      typeof session === 'object' && session !== null &&
-      typeof (session as StoredSession).id === 'string' &&
-      typeof (session as StoredSession).title === 'string' &&
-      typeof (session as StoredSession).updatedAt === 'number' &&
-      Array.isArray((session as StoredSession).messages)
-    ).map((session) => ({
-      ...session,
-      messages: session.messages.filter((item) =>
-        item && typeof item.id === 'string' &&
-        ['user', 'assistant'].includes(item.role) &&
-        typeof item.content === 'string'
-      ).slice(-100),
-    })).slice(0, 20);
+    const value: unknown = JSON.parse(localStorage.getItem('zuno-evolve:messages') || '[]');
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is ChatEntry =>
+      Boolean(item && typeof item.id === 'string' &&
+        (item.role === 'user' || item.role === 'assistant') &&
+        typeof item.content === 'string')
+    ).slice(-60);
   } catch {
     return [];
   }
 }
+function formatTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+}
 
 export default function App() {
-  const [sessions, setSessions] = useState<StoredSession[]>(loadStoredSessions);
-  const [currentSessionId, setCurrentSessionId] = useState(() => {
-    try { return localStorage.getItem('zuno:active-session') || crypto.randomUUID(); }
-    catch { return crypto.randomUUID(); }
-  });
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const stored = loadStoredSessions();
-    try {
-      const activeId = localStorage.getItem('zuno:active-session');
-      const active = stored.find((session) => session.id === activeId);
-      if (active) return active.messages.filter((item) =>
-        item && typeof item.id === 'string' &&
-        ['user', 'assistant'].includes(item.role) &&
-        typeof item.content === 'string'
-      ).slice(-100);
-      const legacy = localStorage.getItem('zuno:current-session');
-      const parsed: unknown = legacy ? JSON.parse(legacy) : [];
-      return Array.isArray(parsed) ? parsed.filter((item): item is ChatMessage =>
-        typeof item === 'object' && item !== null &&
-        typeof (item as ChatMessage).id === 'string' &&
-        ['user', 'assistant'].includes((item as ChatMessage).role) &&
-        typeof (item as ChatMessage).content === 'string'
-      ).slice(-100) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [proposals, setProposals] = useState<ChangeProposal[]>([]);
-  const [approvingId, setApprovingId] = useState<string | null>(null);
-  const [input, setInput] = useState('');
+  const [activePanel, setActivePanel] = useState<Panel>('chat');
+  const [messages, setMessages] = useState<ChatEntry[]>(readLocalMessages);
+  const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
-  const [configured, setConfigured] = useState(false);
-  const [runtimeAvailable, setRuntimeAvailable] = useState(false);
-  const [modelAvailable, setModelAvailable] = useState(false);
-  const [githubConfigured, setGithubConfigured] = useState(false);
-  const [projects, setProjects] = useState<Repository[]>([]);
-  const [projectsLoading, setProjectsLoading] = useState(false);
-  const [projectsLoaded, setProjectsLoaded] = useState(false);
-  const [projectError, setProjectError] = useState('');
-  const [selectedProject, setSelectedProject] = useState<Repository | null>(null);
-  const [projectFiles, setProjectFiles] = useState<RepositoryEntry[]>([]);
-  const [projectLoading, setProjectLoading] = useState(false);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [memory, setMemory] = useState<MemoryStatus | null>(null);
+  const [evolution, setEvolution] = useState<EvolutionStatus | null>(null);
+  const [activity, setActivity] = useState<AgentActivity[]>([]);
+  const [proposals, setProposals] = useState<ChangeProposal[]>([]);
+  const [notice, setNotice] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [serverUrl, setServerUrl] = useState(getApiBaseUrl);
+  const [serverToken, setServerToken] = useState(getApiAccessToken);
+  const [repositories, setRepositories] = useState<Repository[]>([]);
+  const [repositoriesLoading, setRepositoriesLoading] = useState(false);
+  const [repositoriesLoaded, setRepositoriesLoaded] = useState(false);
+  const [selectedRepository, setSelectedRepository] = useState<Repository | null>(null);
+  const [repositoryFiles, setRepositoryFiles] = useState<RepositoryEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState('');
   const [fileContent, setFileContent] = useState('');
   const [fileLoading, setFileLoading] = useState(false);
-  const [apiOnline, setApiOnline] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState('Chat');
-  const [showSettings, setShowSettings] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [projectError, setProjectError] = useState('');
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [feedbackBusyId, setFeedbackBusyId] = useState<string | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const recognitionRef = useRef<any>(null);
-  const [voiceListening, setVoiceListening] = useState(false);
-  const [voiceReplies, setVoiceReplies] = useState(false);
-  const [voiceSupported, setVoiceSupported] = useState(true);
-  const [agentActivity, setAgentActivity] = useState<AgentActivity[]>([]);
-  const [apiServerUrl, setApiServerUrl] = useState(getApiBaseUrl);
 
-  useEffect(() => {
-    const browserWindow = window as Window & { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any };
-    const Recognition = browserWindow.SpeechRecognition || browserWindow.webkitSpeechRecognition;
-    setVoiceSupported(Boolean(Recognition));
-    if (!Recognition) return;
-    const recognition = new Recognition();
-    recognition.lang = 'tr-TR';
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.onresult = (event: any) => {
-      const transcript = Array.from(event.results as ArrayLike<any>).map((result: any) => result[0]?.transcript || '').join(' ').trim();
-      if (transcript) setInput((current) => current ? current + ' ' + transcript : transcript);
-    };
-    recognition.onerror = () => { setVoiceListening(false); setNotice('Ses tanıma başlatılamadı. Mikrofon iznini ve HTTPS bağlantısını kontrol et.'); };
-    recognition.onend = () => setVoiceListening(false);
-    recognitionRef.current = recognition;
-    return () => { try { recognition.stop(); } catch { /* Recognition may already be idle. */ } window.speechSynthesis?.cancel(); };
-  }, []);
+  const connectionLabel = useMemo(() => {
+    if (!health) return 'Bağlantı kontrol ediliyor';
+    if (!health.ok) return 'Sunucu kapalı';
+    if (!health.configured) return health.provider === 'ollama' ? 'Model hazır değil' : 'AI anahtarı eksik';
+    return health.provider === 'ollama' ? 'Yerel AI hazır' : 'AI bağlantısı hazır';
+  }, [health]);
 
-  function toggleVoiceInput() {
-    if (!recognitionRef.current) { setNotice('Bu tarayıcı ses tanımayı desteklemiyor. Android telefonda Chrome kullanmayı dene.'); return; }
-    if (voiceListening) { recognitionRef.current.stop(); setVoiceListening(false); return; }
-    try { window.speechSynthesis?.cancel(); recognitionRef.current.start(); setVoiceListening(true); setNotice(''); }
-    catch { setVoiceListening(false); setNotice('Mikrofon açılamadı. Tarayıcı izinlerini kontrol et.'); }
-  }
-
-  function speakReply(text: string) {
-    if (!voiceReplies || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'tr-TR';
-    utterance.rate = 1;
-    window.speechSynthesis.speak(utterance);
+  async function refreshStatus() {
+    const [healthResult, memoryResult, evolutionResult, activityResult] = await Promise.allSettled([
+      checkHealth(), getMemoryStatus(), getEvolutionStatus(), getAgentActivity(),
+    ]);
+    if (healthResult.status === 'fulfilled') setHealth(healthResult.value);
+    if (memoryResult.status === 'fulfilled') setMemory(memoryResult.value);
+    if (evolutionResult.status === 'fulfilled') setEvolution(evolutionResult.value as EvolutionStatus);
+    if (activityResult.status === 'fulfilled') setActivity(activityResult.value);
   }
 
   useEffect(() => {
-    let active = true;
-    const refreshHealth = () => {
-      checkHealth().then((health) => {
-        if (!active) return;
-        setApiOnline(health.ok);
-        setConfigured(health.configured);
-        setRuntimeAvailable(health.runtimeAvailable ?? health.ok);
-        setModelAvailable(health.modelAvailable ?? health.configured);
-        setGithubConfigured(health.githubConfigured);
-      }).catch(() => {
-        if (active) {
-          setApiOnline(false);
-          setConfigured(false);
-        }
-      });
-    };
-    refreshHealth();
-    const interval = window.setInterval(refreshHealth, 15000);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-    };
+    void refreshStatus();
+    const timer = window.setInterval(() => { void refreshStatus(); }, 15000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const refreshActivity = () => {
-      getAgentActivity().then((events) => { if (active) setAgentActivity(events); }).catch(() => { /* Activity is supplementary; chat remains usable. */ });
-    };
-    refreshActivity();
-    const interval = window.setInterval(refreshActivity, 2000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, []);
+    try { localStorage.setItem('zuno-evolve:messages', JSON.stringify(messages.slice(-60))); }
+    catch { /* The current conversation remains usable when storage is full. */ }
+  }, [messages]);
 
   useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, busy, proposals]);
+
+  useEffect(() => {
+    if (activePanel !== 'projects' || !health?.githubConfigured || repositoriesLoaded || repositoriesLoading) return;
+    setRepositoriesLoading(true);
+    listRepositories()
+      .then((items) => { setRepositories(items); setProjectError(''); })
+      .catch((error) => setProjectError(error instanceof Error ? error.message : 'GitHub depoları yüklenemedi.'))
+      .finally(() => { setRepositoriesLoading(false); setRepositoriesLoaded(true); });
+  }, [activePanel, health?.githubConfigured, repositoriesLoaded, repositoriesLoading]);
+
+  async function sendMessage(event?: FormEvent) {
+    event?.preventDefault();
+    const prompt = draft.trim();
+    if (!prompt || busy) return;
+    const next = [...messages, createMessage('user', prompt)].slice(-30);
+    setMessages(next);
+    setDraft('');
+    setNotice('');
+    setBusy(true);
     try {
-      localStorage.setItem('zuno:active-session', currentSessionId);
-      if (messages.length === 0) return;
-      const firstUserMessage = messages.find((message) => message.role === 'user')?.content || 'New session';
-      const nextSession: StoredSession = {
-        id: currentSessionId,
-        title: firstUserMessage.slice(0, 52),
-        updatedAt: Date.now(),
-        messages: messages.slice(-100),
-      };
-      setSessions((current) => {
-        const next = [nextSession, ...current.filter((session) => session.id !== currentSessionId)]
-          .sort((a, b) => b.updatedAt - a.updatedAt)
-          .slice(0, 20);
-        try { localStorage.setItem('zuno:sessions', JSON.stringify(next)); } catch { /* Keep the active chat usable. */ }
-        return next;
-      });
-      localStorage.removeItem('zuno:current-session');
-    } catch {
-      // Storage can be unavailable or full; chat remains usable for this session.
+      const payload: ChatMessage[] = next.map(({ id, role, content }) => ({ id, role, content }));
+      const result = await sendChat(payload);
+      setMessages((current) => [...current, {
+        ...createMessage('assistant', result.message),
+        memoryTurnId: result.memoryTurnId,
+      }].slice(-60));
+      if (result.proposals?.length) setProposals((current) => [...current, ...result.proposals!]);
+      void refreshStatus();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'AI isteği başarısız oldu.');
+    } finally {
+      setBusy(false);
+      composerRef.current?.focus();
     }
-  }, [messages, currentSessionId]);
+  }
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, busy]);
+  function onComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void sendMessage();
+    }
+  }
 
-  useEffect(() => {
-    if (activeTab !== 'Projects' || !githubConfigured || projectsLoaded || projectsLoading) return;
-    setProjectsLoading(true);
-    listRepositories().then(setProjects).catch((error) => setProjectError(error instanceof Error ? error.message : 'Could not load repositories.')).finally(() => { setProjectsLoading(false); setProjectsLoaded(true); });
-  }, [activeTab, githubConfigured, projectsLoaded, projectsLoading]);
+  function startNewChat() {
+    setMessages([]);
+    setProposals([]);
+    setNotice('');
+    setActivePanel('chat');
+    composerRef.current?.focus();
+  }
 
-  async function openProject(project: Repository) {
-    setSelectedProject(project);
-    setProjectFiles([]);
+  async function submitFeedback(message: ChatEntry, rating: 'helpful' | 'not_helpful') {
+    if (!message.memoryTurnId || feedbackBusyId) return;
+    setFeedbackBusyId(message.id);
+    try {
+      await submitLearningFeedback(message.memoryTurnId, rating);
+      setMessages((current) => current.map((item) => item.id === message.id ? { ...item, feedback: rating } : item));
+      await refreshStatus();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Geri bildirim kaydedilemedi.');
+    } finally {
+      setFeedbackBusyId(null);
+    }
+  }
+
+  async function openRepository(repository: Repository) {
+    setSelectedRepository(repository);
+    setRepositoryFiles([]);
     setSelectedFile('');
     setFileContent('');
     setProjectError('');
-    setProjectLoading(true);
     try {
-      const [owner, repo] = project.fullName.split('/');
-      const tree = await getRepositoryTree(owner, repo, project.defaultBranch);
-      setProjectFiles(tree.entries);
+      const [owner, repo] = repository.fullName.split('/');
+      const tree = await getRepositoryTree(owner, repo, repository.defaultBranch);
+      setRepositoryFiles(tree.entries);
     } catch (error) {
-      setProjectError(error instanceof Error ? error.message : 'Could not read this repository.');
-    } finally {
-      setProjectLoading(false);
+      setProjectError(error instanceof Error ? error.message : 'Depo dosyaları okunamadı.');
     }
   }
 
-  async function openFile(path: string) {
-    if (!selectedProject) return;
+  async function openRepositoryFile(path: string) {
+    if (!selectedRepository) return;
     setSelectedFile(path);
-    setFileLoading(true);
     setFileContent('');
+    setFileLoading(true);
     setProjectError('');
     try {
-      const [owner, repo] = selectedProject.fullName.split('/');
+      const [owner, repo] = selectedRepository.fullName.split('/');
       const file = await getRepositoryFile(owner, repo, path);
       setFileContent(file.content);
     } catch (error) {
-      setProjectError(error instanceof Error ? error.message : 'Could not open this file.');
+      setProjectError(error instanceof Error ? error.message : 'Dosya açılamadı.');
     } finally {
       setFileLoading(false);
     }
   }
 
-  async function submit(text = input) {
-    const prompt = text.trim();
-    if (!prompt || busy) return;
-    const next = [...messages, makeMessage('user', prompt)];
-    setMessages(next);
-    setInput('');
-    setBusy(true);
-    setNotice('');
+  async function approveChange(proposal: ChangeProposal) {
+    setApprovingId(proposal.id);
+    setProposals((current) => current.map((item) => item.id === proposal.id ? { ...item, approvalError: undefined } : item));
     try {
-      const result = await sendChat(next);
-      setMessages((current) => [...current, makeMessage('assistant', result.message)]);
-      speakReply(result.message);
-      if (result.proposals?.length) setProposals((current) => [...current, ...result.proposals!]);
+      if (proposal.kind === 'workspace') {
+        const result = await applyWorkspaceProposal(proposal.id);
+        setProposals((current) => current.map((item) => item.id === proposal.id
+          ? { ...item, status: 'approved', backupId: result.backupId }
+          : item));
+      } else {
+        const result: ApprovalResponse = await approveProposal(proposal.id);
+        setProposals((current) => current.map((item) => item.id === proposal.id
+          ? { ...item, status: 'approved', pullRequestUrl: result.pullRequestUrl, pullRequestCreated: result.pullRequestCreated }
+          : item));
+      }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Something went wrong.');
-    } finally {
-      setBusy(false);
-      inputRef.current?.focus();
-    }
-  }
-
-  async function approveChange(proposalId: string) {
-    setApprovingId(proposalId);
-    setProposals((current) => current.map((proposal) => proposal.id === proposalId ? { ...proposal, approvalError: undefined } : proposal));
-    try {
-      const result = await approveProposal(proposalId);
-      setProposals((current) => current.map((proposal) => proposal.id === proposalId ? { ...proposal, status: 'approved', pullRequestUrl: result.pullRequestUrl, pullRequestCreated: result.pullRequestCreated } : proposal));
-    } catch (error) {
-      setProposals((current) => current.map((proposal) => proposal.id === proposalId ? { ...proposal, approvalError: error instanceof Error ? error.message : 'Could not approve this change.' } : proposal));
+      setProposals((current) => current.map((item) => item.id === proposal.id
+        ? { ...item, approvalError: error instanceof Error ? error.message : 'Onay başarısız.' }
+        : item));
     } finally {
       setApprovingId(null);
     }
   }
 
-  function onSubmit(event: FormEvent) {
-    event.preventDefault();
-    void submit();
+  async function rollbackChange(proposal: ChangeProposal) {
+    setApprovingId(proposal.id);
+    setProposals((current) => current.map((item) => item.id === proposal.id ? { ...item, rollbackError: undefined } : item));
+    try {
+      await rollbackWorkspaceProposal(proposal.id);
+      setProposals((current) => current.map((item) => item.id === proposal.id
+        ? { ...item, rolledBack: true }
+        : item));
+    } catch (error) {
+      setProposals((current) => current.map((item) => item.id === proposal.id
+        ? { ...item, rollbackError: error instanceof Error ? error.message : 'Geri alma başarısız.' }
+        : item));
+    } finally {
+      setApprovingId(null);
+    }
   }
 
+  function saveServerAddress(event: FormEvent) {
+    event.preventDefault();
+    const value = serverUrl.trim();
+    if (value) {
+      try {
+        const parsed = new URL(value);
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error();
+      } catch {
+        setNotice('Geçerli bir http:// veya https:// sunucu adresi gir.');
+        return;
+      }
+    }
+    try {
+      setApiBaseUrl(value);
+      setApiAccessToken(serverToken.trim());
+      window.location.reload();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Sunucu adresi kaydedilemedi.');
+    }
+  }
+
+  const pendingProposalCount = proposals.filter((proposal) => proposal.status === 'pending').length;
+
   return (
-    <div className="app-shell">
-      <div className="ambient ambient-one" /><div className="ambient ambient-two" /><div className="ambient ambient-three" />
-      <aside className={`sidebar glass-panel ${sidebarOpen ? 'sidebar-open' : ''}`}>
-        <div className="brand-row">
-          <div className="brand-mark"><Sparkles size={19} strokeWidth={2.2} /></div>
-          <span className="brand-name">zuno<span>.</span></span>
-          <button className="icon-button mobile-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button>
-        </div>
-        <button className="new-chat" onClick={() => { setCurrentSessionId(crypto.randomUUID()); setMessages([]); setProposals([]); setActiveTab('Chat'); setSidebarOpen(false); }}>
-          <Plus size={17} /><span>New session</span><kbd>⌘ K</kbd>
+    <div className="evolve-shell">
+      <aside className="sidebar">
+        <button className="brand" onClick={() => setActivePanel('chat')} aria-label="ZUNO EVOLVE ana ekran">
+          <span className="brand-symbol"><BrainCircuit size={21} /></span>
+          <span className="brand-word">ZUNO <b>EVOLVE</b><small>AI DEVELOPER</small></span>
         </button>
-        <div className="side-label">WORKSPACE</div>
-        <nav className="nav-list">
-          {[
-            { name: 'Chat', icon: MessageSquare },
-            { name: 'Projects', icon: FolderGit2 },
-            { name: 'Code review', icon: ShieldCheck },
-            { name: 'Activity', icon: Activity },
-          ].map(({ name, icon: Icon }) => (
-            <button key={name} className={`nav-item ${activeTab === name ? 'active' : ''}`} onClick={() => {
-              setSidebarOpen(false);
-              setNotice('');
-              if (name === 'Code review') {
-                setActiveTab('Chat');
-                setInput('Review my connected GitHub repository for bugs, security issues, and reliability problems. Ask me which repository to inspect if needed.');
-              } else {
-                setActiveTab(name);
-              }
-            }}>
-              <Icon size={17} /><span>{name}</span>{name === 'Activity' && <span className="nav-dot" />}
+        <button className="new-chat" onClick={startNewChat}><Plus size={17} /> Yeni sohbet</button>
+        <div className="nav-caption">ÇALIŞMA ALANI</div>
+        <nav className="main-nav">
+          {panelItems.map(({ id, label, icon: Icon }) => (
+            <button key={id} className={`nav-item ${activePanel === id ? 'active' : ''}`} onClick={() => setActivePanel(id)}>
+              <Icon size={17} /><span>{label}</span>
+              {id === 'projects' && health?.githubConfigured && <span className="nav-dot" />}
+              {id === 'memory' && memory?.lessonCount ? <small>{memory.lessonCount}</small> : null}
+              {id === 'chat' && pendingProposalCount > 0 && <small>{pendingProposalCount}</small>}
             </button>
           ))}
         </nav>
-        <div className="side-label recent-label">RECENT</div>
-        {sessions.length > 0 ? sessions.map((session) => (
-          <button className={`recent-item ${currentSessionId === session.id ? 'selected' : ''}`} key={session.id} onClick={() => {
-            setCurrentSessionId(session.id);
-            setMessages(session.messages);
-            setProposals([]);
-            setActiveTab('Chat');
-            setSidebarOpen(false);
-            setNotice('');
-          }}><MessageSquare size={15} /><span>{session.title}</span></button>
-        )) : <div className="empty-recent">Your sessions will appear here.</div>}
         <div className="sidebar-spacer" />
-        <div className="usage-card">
-          <div className="usage-top"><span className="usage-icon"><Zap size={14} /></span><span>Agent status</span><span className={`status-dot ${apiOnline ? 'online' : ''}`} /></div>
-          <p>{!apiOnline ? 'Waiting for local API' : configured ? 'Local AI ready for your next task' : !runtimeAvailable ? 'Start Ollama to connect local AI' : !modelAvailable ? 'Download the configured Ollama model' : 'AI runtime needs configuration'}</p>
-          <div className="usage-track"><span style={{ width: apiOnline ? '100%' : '18%' }} /></div>
+        <div className="sidebar-runtime">
+          <span className={health?.configured ? 'runtime-light ready' : 'runtime-light'} />
+          <div><strong>{connectionLabel}</strong><small>{health?.model || 'Model bilgisi bekleniyor'}</small></div>
+          <button className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar"><Settings size={16} /></button>
         </div>
-        <button className="profile-row" onClick={() => setShowSettings(true)}>
-          <div className="avatar">Z</div><div className="profile-copy"><strong>ZUNO workspace</strong><span>Personal edition</span></div><MoreHorizontal size={18} className="profile-more" />
-        </button>
+        <div className="sidebar-foot">ZUNO SYSTEMS <span>·</span> EVOLVE CORE</div>
       </aside>
 
-      <main className="main-panel">
+      <main className="main-area">
         <header className="topbar">
-          <div className="topbar-left">
-            <button className="icon-button menu-button" onClick={() => setSidebarOpen(true)} aria-label="Open menu"><Menu size={19} /></button>
-            <div className="breadcrumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{activeTab}</strong><ChevronDown size={14} /></div>
-          </div>
+          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{panelItems.find((item) => item.id === activePanel)?.label}</strong></div>
           <div className="topbar-right">
-            <div className="connection-pill"><span className={`status-dot ${apiOnline ? 'online' : ''}`} />{apiOnline ? 'Local API connected' : 'API offline'}</div>
-            <button className="icon-button" aria-label="Help" onClick={() => setNotice('ZUNO runs locally without an API key. Install and start Ollama, then run: ollama pull qwen2.5-coder:3b. Keep Ollama running while you chat.')}><CircleHelp size={18} /></button>
-            <button className="settings-button" onClick={() => setShowSettings(true)}><Settings2 size={16} /><span>Settings</span></button>
+            <span className={health?.configured ? 'connection-pill online' : 'connection-pill'}>
+              {health?.configured ? <Wifi size={13} /> : <WifiOff size={13} />}{connectionLabel}
+            </span>
+            <button className="icon-button" onClick={() => void refreshStatus()} aria-label="Durumu yenile"><RefreshCw size={16} /></button>
+            <button className="icon-button settings-trigger" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar"><Settings size={17} /></button>
           </div>
         </header>
 
-        <section className="workspace-content">
-          {activeTab === 'Projects' ? (
-            <div className="projects-view">
-              <div className="projects-heading">
-                <div><span className="eyebrow-mini">GITHUB WORKSPACE</span><h2>{selectedProject ? selectedProject.name : 'Your repositories'}</h2><p>{selectedProject ? selectedProject.fullName + ' · ' + selectedProject.defaultBranch : 'Browse codebases connected to your GitHub account.'}</p></div>
-                <div className="project-heading-actions">
-                  {selectedProject && <button className="settings-button" onClick={() => { setSelectedProject(null); setProjectFiles([]); setSelectedFile(''); setProjectError(''); }}><ArrowLeft size={15} /> Repositories</button>}
-                  <button className="icon-button" aria-label="Refresh repositories" onClick={() => { setProjects([]); setProjectsLoaded(false); setProjectError(''); }}><RefreshCw size={16} /></button>
+        {activePanel === 'chat' && (
+          <section className="chat-workspace">
+            {messages.length === 0 ? (
+              <div className="welcome">
+                <div className="welcome-mark"><BrainCircuit size={31} /></div>
+                <div className="eyebrow">AUTONOMOUS DEVELOPER INTELLIGENCE</div>
+                <h1>Fikirlerini koda,<br /><span>kodlarını çözüme</span> dönüştür.</h1>
+                <p>ZUNO EVOLVE projelerini analiz eder, kodlarını anlar ve güvenli geliştirme önerileri hazırlar.</p>
+                <div className="quick-prompts">
+                  <button onClick={() => setDraft('Projemin mimarisini incele ve geliştirme planı hazırla.')}><FolderOpen size={17} /><span><b>Projeyi analiz et</b><small>Dosyaları ve mimariyi keşfet</small></span><ChevronRight size={15} /></button>
+                  <button onClick={() => setDraft('Bu projedeki hataları bul ve düzeltme önerileri hazırla.')}><Code2 size={17} /><span><b>Hata ara</b><small>Riskleri ve sorunları tespit et</small></span><ChevronRight size={15} /></button>
+                  <button onClick={() => setDraft('Bu yazılım için yeni bir özellik planla ve uygulanabilir adımlara böl.')}><Sparkles size={17} /><span><b>Yeni özellik geliştir</b><small>Planla, üret ve doğrula</small></span><ChevronRight size={15} /></button>
                 </div>
+                <div className="welcome-foot"><ShieldCheck size={14} /> Değişiklikler inceleme ve onay olmadan uygulanmaz.</div>
               </div>
-              {!githubConfigured ? (
-                <div className="connect-card glass-panel"><div className="connect-icon"><Github size={23} /></div><h3>Connect your GitHub</h3><p>Add a fine-grained GitHub token to the server environment to let ZUNO inspect your repositories and source files. Read-only access can browse; write access enables approved pull requests.</p><code>GITHUB_TOKEN=github_pat_...</code><span className="connect-note">The token stays on your server. It is never sent to the browser.</span></div>
-              ) : projectError ? <div className="inline-notice"><CircleHelp size={15} />{projectError}<button onClick={() => setProjectError('')} aria-label="Dismiss"><X size={14} /></button></div> : selectedProject ? (
-                <div className="repository-detail">
-                  <div className="file-list glass-panel"><div className="file-list-heading"><span>FILES</span><small>{projectFiles.length} files</small></div>{projectLoading ? <div className="project-loading"><span className="send-loader" /> Reading repository tree…</div> : projectFiles.map((file) => <button key={file.path} className={`file-row ${selectedFile === file.path ? 'selected' : ''}`} onClick={() => void openFile(file.path)}><FileCode2 size={14} /><span>{file.path}</span></button>)}</div>
-                  <div className="file-preview glass-panel">{selectedFile ? <><div className="file-preview-heading"><FileText size={14} /><span>{selectedFile}</span></div>{fileLoading ? <div className="project-loading"><span className="send-loader" /> Loading file…</div> : <pre>{fileContent}</pre>}</> : <div className="file-empty"><Code2 size={24} /><strong>Select a file to preview</strong><span>Text files up to 100 KB can be opened here.</span></div>}</div>
-                </div>
-              ) : projectsLoading ? <div className="project-loading"><span className="send-loader" /> Loading your GitHub repositories…</div> : projects.length === 0 ? <div className="file-empty"><FolderGit2 size={25} /><strong>No repositories found</strong><span>Check that your token can read repository metadata and contents.</span></div> : <div className="repository-grid">{projects.map((project) => <button className="repository-card glass-panel" key={project.id} onClick={() => void openProject(project)}><div className="repository-card-top"><span className="repo-icon"><FolderGit2 size={17} /></span><span className="repo-visibility">{project.private ? <Lock size={11} /> : <Globe size={11} />}{project.private ? 'Private' : 'Public'}</span></div><strong>{project.name}</strong><span className="repo-fullname">{project.fullName}</span><p>{project.description || 'No description provided.'}</p><div className="repo-card-footer"><span>{project.language || 'Source code'}</span><span>Open project <ExternalLink size={11} /></span></div></button>)}</div>
-              }
-            </div>
-          ) : activeTab === 'Chat' && messages.length === 0 ? (
-            <div className="welcome-wrap">
-              <div className="welcome-orbit"><div className="orbit-ring ring-a" /><div className="orbit-ring ring-b" /><div className="orbit-core"><Bot size={31} /></div><span className="orbit-spark spark-a"><Sparkles size={15} /></span><span className="orbit-spark spark-b"><Code2 size={14} /></span><span className="orbit-spark spark-c"><Zap size={13} /></span></div>
-              <div className="eyebrow"><span className="eyebrow-line" /> YOUR AI ENGINEERING PARTNER <span className="eyebrow-line" /></div>
-              <h1>Build something<br /><span>remarkable.</span></h1>
-              <p className="welcome-subtitle">Your ideas, your codebase, one thoughtful agent.<br className="desktop-break" /> What are we working on today?</p>
-              <div className="starter-grid">
-                {starterPrompts.map(({ icon: Icon, title, detail }) => <button className="starter-card glass-panel" key={title} onClick={() => { setInput(title === 'Build a feature' ? 'Help me plan and build a new feature.' : title === 'Understand this codebase' ? 'Help me understand the architecture of my codebase.' : 'Review my code for bugs and security issues.'); inputRef.current?.focus(); }}><span className="starter-icon"><Icon size={18} /></span><span className="starter-text"><strong>{title}</strong><small>{detail}</small></span><ArrowUp size={15} className="starter-arrow" /></button>)}
-              </div>
-              <div className="capability-row"><span><Check size={13} /> Thoughtful planning</span><i /><span><Check size={13} /> Code-first answers</span><i /><span><Check size={13} /> Human in control</span></div>
-            </div>
-          ) : activeTab === 'Chat' ? (
-            <div className="conversation">
-              <div className="conversation-heading"><div><span className="eyebrow-mini">ZUNO SESSION</span><h2>Let's make it happen.</h2></div><span className="session-tag"><Radio size={12} /> Live session</span></div>
-              {messages.map((message) => <article className={`message-row ${message.role}`} key={message.id}><div className={`message-avatar ${message.role}`}>{message.role === 'assistant' ? <Sparkles size={16} /> : 'Y'}</div><div className="message-body"><div className="message-meta"><strong>{message.role === 'assistant' ? 'ZUNO Agent' : 'You'}</strong><span>{message.role === 'assistant' ? 'AI assistant' : 'Just now'}</span></div><p>{message.content}</p></div></article>)}
-              {proposals.map((proposal) => <article className="proposal-card glass-panel" key={proposal.id}><div className="proposal-heading"><span className="proposal-icon"><GitPullRequest size={16} /></span><div><strong>Proposed code change</strong><small>{proposal.fullName} · {proposal.path}</small></div><span className={`proposal-status ${proposal.status}`}>{proposal.status === 'approved' ? (proposal.pullRequestCreated ? 'PR created' : 'Branch ready') : 'Needs review'}</span></div><p>{proposal.summary}</p><details><summary>Review the complete file change</summary><div className="proposal-code-grid"><section><small>BEFORE</small><pre>{proposal.originalContent || 'New file'}</pre></section><section><small>PROPOSED</small><pre>{proposal.proposedContent}</pre></section></div></details>{proposal.approvalError && <div className="proposal-error">{proposal.approvalError}</div>}{proposal.status === 'approved' ? <a className="proposal-link" href={proposal.pullRequestUrl} target="_blank" rel="noreferrer"><CheckCircle2 size={14} /> {proposal.pullRequestCreated ? 'Open pull request' : 'Open branch'} <ExternalLink size={12} /></a> : <button className="approve-button" disabled={approvingId === proposal.id} onClick={() => void approveChange(proposal.id)}>{approvingId === proposal.id ? <span className="send-loader" /> : <CheckCircle2 size={15} />} Approve &amp; create pull request</button>}</article>)}
-              {busy && <div className="message-row assistant"><div className="message-avatar assistant"><Sparkles size={16} /></div><div className="message-body"><div className="message-meta"><strong>ZUNO Agent</strong><span>Thinking</span></div><div className="typing"><i /><i /><i /></div></div></div>}
-              {notice && <div className="inline-notice"><CircleHelp size={15} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={14} /></button></div>}
-              <div ref={bottomRef} />
-            </div>
-          ) : null}
-          {activeTab === 'Activity' && (
-            <div className="feature-placeholder glass-panel activity-view">
-              <Activity size={22} />
-              <h2>Live agent activity</h2>
-              <p>Tasks and tool steps from the connected ZUNO server refresh automatically every two seconds.</p>
-              <div className="live-activity-feed">
-                {agentActivity.length ? agentActivity.map((event) => (
-                  <div className="live-activity-item" key={event.id}>
-                    <span className={`live-activity-icon ${event.status}`}>{event.status === 'running' ? <RefreshCw size={14} /> : event.status === 'failed' ? <X size={14} /> : event.type === 'success' ? <CheckCircle2 size={14} /> : event.type === 'tool' ? <Code2 size={14} /> : <Activity size={14} />}</span>
-                    <div className="live-activity-copy"><strong>{event.title}</strong><p>{event.detail}</p><small>{new Date(event.timestamp).toLocaleTimeString()}</small></div>
-                    <span className={`live-activity-status ${event.status}`}>{event.status === 'running' ? 'In progress' : event.status === 'completed' ? 'Done' : event.status === 'failed' ? 'Failed' : 'Info'}</span>
-                  </div>
-                )) : <span className="activity-empty">No server activity yet. Send ZUNO a task to see its progress here.</span>}
-              </div>
-              <div className="activity-stats">
-                <span><strong>{messages.length}</strong><small>Messages</small></span>
-                <span><strong>{proposals.length}</strong><small>Code proposals</small></span>
-                <span><strong>{proposals.filter((item) => item.status === 'approved').length}</strong><small>Approved</small></span>
-              </div>
-              {messages.length > 0 ? (
-                <div className="activity-list">
-                  {[...messages].reverse().slice(0, 8).map((message) => (
-                    <div className="activity-entry" key={message.id}>
-                      <span className={`activity-marker ${message.role}`} />
-                      <div><strong>{message.role === 'user' ? 'You' : 'ZUNO Agent'}</strong><p>{message.content}</p></div>
+            ) : (
+              <div className="conversation">
+                <div className="conversation-title"><div><span className="eyebrow">ZUNO SESSION</span><h1>Geliştirme oturumu</h1></div><button className="quiet-button" onClick={startNewChat}><Plus size={15} /> Yeni oturum</button></div>
+                {messages.map((message) => (
+                  <article className={`message ${message.role}`} key={message.id}>
+                    <div className={`message-avatar ${message.role}`}>{message.role === 'assistant' ? <BrainCircuit size={17} /> : 'S'}</div>
+                    <div className="message-content">
+                      <div className="message-meta"><b>{message.role === 'assistant' ? 'ZUNO EVOLVE' : 'Sen'}</b><time>{message.role === 'assistant' ? 'AI Developer' : 'İstek'}</time></div>
+                      <p>{message.content}</p>
+                      {message.role === 'assistant' && message.memoryTurnId && (
+                        <div className="message-feedback">
+                          <span>{message.feedback ? 'Geri bildirimin kaydedildi' : 'Bu yanıt faydalı mı?'}</span>
+                          <button className={message.feedback === 'helpful' ? 'selected' : ''} disabled={Boolean(message.feedback) || feedbackBusyId === message.id} onClick={() => void submitFeedback(message, 'helpful')} aria-label="Faydalı"><ThumbsUp size={14} /></button>
+                          <button className={message.feedback === 'not_helpful' ? 'selected' : ''} disabled={Boolean(message.feedback) || feedbackBusyId === message.id} onClick={() => void submitFeedback(message, 'not_helpful')} aria-label="Faydalı değil"><ThumbsDown size={14} /></button>
+                        </div>
+                      )}
                     </div>
-                  ))}
-                </div>
-              ) : <span className="activity-empty">No activity yet. Start a chat to see it here.</span>}
-              <button className="settings-button" onClick={() => setActiveTab('Chat')}>Back to chat</button>
-            </div>
-          )}
-          {activeTab !== 'Projects' && activeTab !== 'Chat' && activeTab !== 'Activity' && <div className="feature-placeholder glass-panel"><Sparkles size={22} /><h2>{activeTab}</h2><p>This workspace is being developed. GitHub repository browsing and AI chat are available now.</p><button className="settings-button" onClick={() => setActiveTab('Chat')}>Back to chat</button></div>}
-          {messages.length === 0 && activeTab === 'Chat' && notice && <div className="inline-notice welcome-notice"><CircleHelp size={15} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={14} /></button></div>}
-        </section>
+                  </article>
+                ))}
+                {proposals.map((proposal) => (
+                  <article className="proposal-card" key={proposal.id}>
+                    <div className="proposal-head"><span className="proposal-icon"><Github size={17} /></span><div><b>Kod değişikliği önerisi</b><small>{proposal.fullName} · {proposal.path}</small></div><span className={`proposal-state ${proposal.status}`}>{proposal.status === 'approved' ? (proposal.kind === 'workspace' ? 'Yerel olarak uygulandı' : 'Onaylandı') : 'İnceleme gerekli'}</span></div>
+                    <p>{proposal.summary}</p>
+                    <details><summary>Dosya değişikliğini incele</summary><div className="diff-grid"><div><small>ÖNCEKİ</small><pre>{proposal.originalContent || 'Yeni dosya'}</pre></div><div><small>ÖNERİLEN</small><pre>{proposal.proposedContent}</pre></div></div></details>
+                    {proposal.approvalError && <div className="inline-error"><AlertCircle size={14} />{proposal.approvalError}</div>}
+                    {proposal.rollbackError && <div className="inline-error"><AlertCircle size={14} />{proposal.rollbackError}</div>}
+                    {proposal.status === 'approved' ? (
+                      proposal.kind === 'workspace'
+                        ? <div className="local-patch-done"><span className="primary-link"><CheckCircle2 size={15} /> {proposal.rolledBack ? 'Yerel değişiklikler geri alındı' : 'Yerel dosyalar uygulandı · yedek alındı'}</span>{!proposal.rolledBack && <button className="quiet-button" disabled={approvingId === proposal.id} onClick={() => void rollbackChange(proposal)}>{approvingId === proposal.id ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />} Geri al</button>}</div>
+                        : <a className="primary-link" href={proposal.pullRequestUrl} target="_blank" rel="noreferrer">Pull Request'i aç <ArrowUpRight size={15} /></a>
+                    ) : (
+                      <button className="approve-button" disabled={approvingId === proposal.id} onClick={() => void approveChange(proposal)}>
+                        {approvingId === proposal.id ? <LoaderCircle size={15} className="spin" /> : <CheckCircle2 size={15} />} Öneriyi onayla ve PR oluştur
+                      </button>
+                    )}
+                  </article>
+                ))}
+                {busy && <div className="message assistant"><div className="message-avatar assistant"><BrainCircuit size={17} /></div><div className="message-content"><div className="message-meta"><b>ZUNO EVOLVE</b><time>Analiz ediyor</time></div><div className="thinking"><i /><i /><i /></div></div></div>}
+                {notice && <div className="notice"><AlertCircle size={15} />{notice}<button onClick={() => setNotice('')} aria-label="Kapat"><X size={14} /></button></div>}
+                <div ref={bottomRef} />
+              </div>
+            )}
+            {notice && messages.length === 0 && <div className="notice"><AlertCircle size={15} />{notice}<button onClick={() => setNotice('')} aria-label="Kapat"><X size={14} /></button></div>}
+            <form className="composer" onSubmit={(event) => void sendMessage(event)}>
+              <textarea ref={composerRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} placeholder="Bir proje, hata veya kodlama görevi anlat..." rows={1} disabled={busy} />
+              <div className="composer-bottom"><span><Code2 size={13} /> Enter gönderir · Shift + Enter yeni satır</span><button type="submit" className="send-button" disabled={!draft.trim() || busy} aria-label="Gönder">{busy ? <LoaderCircle size={17} className="spin" /> : <Send size={17} />}</button></div>
+            </form>
+            <div className="composer-note"><ShieldCheck size={13} /> Önemli kod değişikliklerini uygulamadan önce incele.</div>
+          </section>
+        )}
 
-        <div className="composer-area">
-          <form className="composer glass-panel" onSubmit={onSubmit}>
-            <textarea ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(); } }} placeholder="Ask ZUNO to build, debug, or explore..." rows={1} disabled={busy} />
-            <div className="composer-bottom"><div className="composer-tools"><button type="button" className={`tool-button voice-button ${voiceListening ? 'voice-active' : ''}`} onClick={toggleVoiceInput} aria-label={voiceListening ? 'Stop voice input' : 'Speak to ZUNO'} title={voiceSupported ? (voiceListening ? 'Stop listening' : 'Speak to ZUNO') : 'Voice input not supported'} disabled={!voiceSupported}><Mic size={16} /></button><button type="button" className={`tool-button ${voiceReplies ? 'voice-active' : ''}`} onClick={() => { setVoiceReplies((value) => !value); if (voiceReplies) window.speechSynthesis?.cancel(); }} aria-label={voiceReplies ? 'Turn off spoken replies' : 'Turn on spoken replies'} title={voiceReplies ? 'Spoken replies on' : 'Spoken replies off'}>{voiceReplies ? <Volume2 size={16} /> : <VolumeX size={16} />}</button><button type="button" className="tool-button" onClick={() => { setActiveTab('Projects'); setNotice(''); }} aria-label="Browse GitHub repositories" title="Browse GitHub repositories"><Paperclip size={16} /></button><span className="composer-hint"><Command size={11} /> Enter to send · Shift + Enter for newline</span></div><button className="send-button" type="submit" disabled={!input.trim() || busy} aria-label="Send message">{busy ? <span className="send-loader" /> : <ArrowUp size={18} />}</button></div>
-          </form>
-          <div className="composer-disclaimer"><ShieldCheck size={12} /> ZUNO can make mistakes. Review important changes before applying them.</div>
-        </div>
+        {activePanel === 'projects' && (
+          <section className="panel-page">
+            <div className="page-heading"><div><span className="eyebrow">CODEBASE EXPLORER</span><h1>Projeler</h1><p>GitHub depolarını ve kaynak dosyalarını incele.</p></div><button className="quiet-button" onClick={() => { setRepositoriesLoaded(false); setRepositories([]); setSelectedRepository(null); }}><RefreshCw size={15} /> Yenile</button></div>
+            {!health?.githubConfigured ? (
+              <div className="empty-panel"><Github size={27} /><h2>GitHub bağlantısı gerekli</h2><p>Sunucunun .env dosyasına, yalnızca gerekli depolara erişen bir GitHub token'ı ekle.</p><code>GITHUB_TOKEN=github_pat_...</code><small>Token yalnızca sunucuda kalır; tarayıcıya gönderilmez.</small></div>
+            ) : projectError ? <div className="notice"><AlertCircle size={15} />{projectError}</div> : selectedRepository ? (
+              <div className="repo-explorer">
+                <div className="file-browser">
+                  <button className="back-link" onClick={() => { setSelectedRepository(null); setSelectedFile(''); }}><ChevronLeft size={15} /> Depolara dön</button>
+                  <div className="repo-title"><Github size={17} /><div><b>{selectedRepository.name}</b><small>{selectedRepository.fullName}</small></div></div>
+                  <div className="file-list">{repositoryFiles.map((file) => <button key={file.path} className={selectedFile === file.path ? 'file-item active' : 'file-item'} onClick={() => void openRepositoryFile(file.path)}><FileCode2 size={14} /><span>{file.path}</span></button>)}</div>
+                </div>
+                <div className="file-view"><div className="file-view-head"><FileText size={15} /><span>{selectedFile || 'Dosya seç'}</span></div>{fileLoading ? <div className="loading-state"><LoaderCircle className="spin" /> Dosya okunuyor...</div> : selectedFile ? <pre>{fileContent}</pre> : <div className="empty-file"><Code2 size={25} /><b>Bir kaynak dosyası seç</b><span>En fazla 100 KB boyutunda metin dosyaları gösterilir.</span></div>}</div>
+              </div>
+            ) : repositoriesLoading ? <div className="loading-state"><LoaderCircle className="spin" /> Depolar yükleniyor...</div> : repositories.length === 0 ? <div className="empty-panel"><FolderGit2 size={27} /><h2>Depo bulunamadı</h2><p>GitHub token izinlerini ve hesap bağlantısını kontrol et.</p></div> : (
+              <div className="repository-grid">{repositories.map((repository) => <button className="repository-card" key={repository.id} onClick={() => void openRepository(repository)}><div className="repo-card-icon"><Github size={18} /><span>{repository.private ? 'Özel' : 'Herkese açık'}</span></div><b>{repository.name}</b><small>{repository.fullName}</small><p>{repository.description || 'Açıklama eklenmemiş.'}</p><div className="repo-card-foot"><span>{repository.language || 'Kaynak kodu'}</span><span>Depoyu aç <ArrowUpRight size={13} /></span></div></button>)}</div>
+            )}
+          </section>
+        )}
+
+        {activePanel === 'memory' && (
+          <section className="panel-page">
+            <div className="page-heading"><div><span className="eyebrow">EXPERIENCE ENGINE</span><h1>Hafıza & Öğrenme</h1><p>ZUNO'nun kaydettiği deneyimler ve geri bildirim dersleri.</p></div><button className="quiet-button" onClick={() => void refreshStatus()}><RefreshCw size={15} /> Yenile</button></div>
+            <div className="stat-grid">
+              <div className="stat-card"><Database size={18} /><strong>{memory?.turnCount ?? '—'}</strong><span>Kaydedilen etkileşim</span></div>
+              <div className="stat-card"><BrainCircuit size={18} /><strong>{memory?.lessonCount ?? '—'}</strong><span>Öğrenilen ders</span></div>
+              <div className="stat-card"><Zap size={18} /><strong>{evolution?.mode === 'feedback-driven' ? 'Aktif' : '—'}</strong><span>Öğrenme modu</span></div>
+            </div>
+            <div className="learning-explainer"><div className="learning-icon"><BrainCircuit size={21} /></div><div><b>Deneyimden öğrenme</b><p>Konuşmalar yerel hafızaya kaydedilir. Benzer görevlerde ilgili geçmiş deneyimler tekrar kullanılır. Yanıtlara verdiğin faydalı / faydalı değil geri bildirimi kalıcı derslere dönüştürülür.</p></div></div>
+            <div className="section-title"><h2>Son öğrenilen dersler</h2><span>{memory?.lessons?.length ?? 0} kayıt</span></div>
+            {memory?.lessons?.length ? <div className="lesson-list">{memory.lessons.map((lesson) => <article className="lesson-card" key={lesson.id}><div className={lesson.rating === 'helpful' ? 'lesson-mark positive' : 'lesson-mark negative'}>{lesson.rating === 'helpful' ? <ThumbsUp size={15} /> : <ThumbsDown size={15} />}</div><div><b>{lesson.lesson}</b><small>{formatTime(lesson.createdAt)}</small></div></article>)}</div> : <div className="empty-panel compact"><BrainCircuit size={24} /><h2>Henüz öğrenilmiş ders yok</h2><p>AI yanıtlarına geri bildirim verdiğinde bu bölüm dolmaya başlayacak.</p></div>}
+            <div className="limits-card"><ShieldCheck size={17} /><div><b>Güvenli gelişim sınırı</b><p>Bu sürüm hafıza ve geri bildirim üzerinden gelişir; temel modeli kendi kendine yeniden eğitmez ve üretim kodunu izinsiz değiştirmez. Kod değişiklikleri inceleme ve onay gerektirir.</p></div></div>
+          </section>
+        )}
+
+        {activePanel === 'activity' && (
+          <section className="panel-page">
+            <div className="page-heading"><div><span className="eyebrow">TASK MONITOR</span><h1>Aktivite</h1><p>AI görevlerinin ve araç adımlarının son durumu.</p></div><button className="quiet-button" onClick={() => void refreshStatus()}><RefreshCw size={15} /> Yenile</button></div>
+            <div className="activity-list">{activity.length ? activity.map((item) => <article className="activity-card" key={item.id}><div className={`activity-mark ${item.status}`}>{item.status === 'failed' ? <AlertCircle size={15} /> : item.status === 'completed' ? <CheckCircle2 size={15} /> : <Activity size={15} />}</div><div><b>{item.title}</b><p>{item.detail}</p><small>{formatTime(item.timestamp)}</small></div><span className={`activity-state ${item.status}`}>{item.status === 'running' ? 'Çalışıyor' : item.status === 'completed' ? 'Tamamlandı' : item.status === 'failed' ? 'Hata' : 'Bilgi'}</span></article>) : <div className="empty-panel compact"><Activity size={24} /><h2>Henüz aktivite yok</h2><p>Bir görev başlattığında işlem adımları burada görünecek.</p></div>}</div>
+          </section>
+        )}
+
+        <footer className="main-footer"><span>ZUNO EVOLVE <i>·</i> BUILD YOUR NEXT IDEA</span><span><ShieldCheck size={12} /> İnceleme odaklı AI Developer</span></footer>
       </main>
 
-      {showSettings && <div className="modal-backdrop" onClick={() => setShowSettings(false)}><section className="settings-modal glass-panel" onClick={(e) => e.stopPropagation()}><div className="modal-heading"><div><span className="eyebrow-mini">PREFERENCES</span><h2>Workspace settings</h2></div><button className="icon-button" onClick={() => setShowSettings(false)}><X size={18} /></button></div><div className="api-server-setting"><label htmlFor="api-server-url">ZUNO server address</label><p>Enter the HTTPS address of the computer or server running ZUNO. Leave blank to use this device address.</p><div className="api-server-controls"><input id="api-server-url" value={apiServerUrl} onChange={(event) => setApiServerUrl(event.target.value)} placeholder="https://your-zuno-server.example.com" inputMode="url" autoCapitalize="none" autoCorrect="off" /><button className="settings-button" onClick={() => { const value = apiServerUrl.trim(); if (value) { try { const parsed = new URL(value); if (!["http:", "https:"].includes(parsed.protocol)) throw new Error(); } catch { window.alert("Enter a valid http:// or https:// server address."); return; } } try { setApiBaseUrl(value); window.location.reload(); } catch (error) { window.alert(error instanceof Error ? error.message : 'Could not save the server address.'); } }}>Save &amp; reconnect</button></div></div>
-      <div className="settings-row"><span className="settings-symbol"><Cpu size={17} /></span><div><strong>Local AI model</strong><p>Ollama runs the model on your own computer · {`qwen2.5-coder:3b`}</p></div><span className={`settings-state ${configured ? 'good' : ''}`}>{configured ? 'Ready' : !runtimeAvailable ? 'Ollama offline' : !modelAvailable ? 'Model missing' : 'Not ready'}</span></div><div className="settings-row"><span className="settings-symbol"><Github size={17} /></span><div><strong>GitHub integration</strong><p>Repository browsing, AI proposals, and approval-gated pull requests</p></div><span className={`settings-state ${githubConfigured ? 'good' : ''}`}>{githubConfigured ? 'Connected' : 'Not configured'}</span></div><div className="settings-row"><span className="settings-symbol"><Gauge size={17} /></span><div><strong>API status</strong><p>Local development server</p></div><span className={`settings-state ${apiOnline ? 'good' : ''}`}>{apiOnline ? 'Online' : 'Offline'}</span></div><div className="modal-footnote"><ShieldCheck size={14} /> AI and GitHub credentials stay on the server and are never sent to the browser.</div></section></div>}
-      <div className="build-stamp"><Layers3 size={12} /> ZUNO AGENT <span>·</span> EARLY ACCESS</div>
+      <nav className="mobile-nav">
+        {panelItems.map(({ id, label, icon: Icon }) => <button key={id} className={activePanel === id ? 'active' : ''} onClick={() => setActivePanel(id)}><Icon size={18} /><span>{label === 'Hafıza & Öğrenme' ? 'Hafıza' : label === 'AI Developer' ? 'Sohbet' : label}</span></button>)}
+      </nav>
+
+      {settingsOpen && (
+        <div className="modal-backdrop" onMouseDown={() => setSettingsOpen(false)}>
+          <section className="settings-modal" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="modal-heading"><div><span className="eyebrow">CONNECTION</span><h2>Bağlantı ayarları</h2></div><button className="icon-button" onClick={() => setSettingsOpen(false)} aria-label="Kapat"><X size={18} /></button></div>
+            <form onSubmit={saveServerAddress}>
+              <label htmlFor="server-url">ZUNO sunucu adresi</label>
+              <p>Android cihazını PC'de çalışan aynı AI çekirdeğine bağlamak için sunucunun HTTPS adresini veya aynı Wi-Fi ağındaki PC adresini gir.</p>
+              <input id="server-url" value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} placeholder="http://192.168.1.20:8787" autoCapitalize="none" autoCorrect="off" />
+              <label htmlFor="server-token" className="token-label">ZUNO erişim token'ı</label>
+              <input id="server-token" type="password" value={serverToken} onChange={(event) => setServerToken(event.target.value)} placeholder="Sunucudaki ZUNO_ACCESS_TOKEN" autoCapitalize="none" autoCorrect="off" />
+              <small className="token-hint">Token bu tarayıcı oturumunda saklanır ve API isteklerinde Bearer token olarak kullanılır.</small>
+              <button className="primary-button" type="submit">Kaydet ve yeniden bağlan</button>
+            </form>
+            <div className="setting-status"><span>AI sağlayıcısı</span><b>{health?.provider || 'Bilinmiyor'} · {health?.model || 'Model yok'}</b></div>
+            <div className="setting-status"><span>GitHub</span><b>{health?.githubConfigured ? 'Bağlı' : 'Bağlı değil'}</b></div>
+            <div className="setting-status"><span>API</span><b className={health?.ok ? 'status-good' : 'status-bad'}>{health?.ok ? 'Çevrimiçi' : 'Çevrimdışı'}</b></div>
+            <small className="security-note"><ShieldCheck size={14} /> Gizli anahtarlar uygulamaya gömülmez; sunucuda saklanır. İnternete açarken kimlik doğrulama ve HTTPS kullan.</small>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
