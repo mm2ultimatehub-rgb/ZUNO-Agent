@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
-  Activity, AlertCircle, ArrowUpRight, BrainCircuit, Check, CheckCircle2, ChevronLeft,
-  ChevronRight, CircleHelp, Code2, Cpu, Database, ExternalLink, FileCode2, FileText,
-  FolderGit2, FolderOpen, Github, LoaderCircle, MessageSquare, Plus, RefreshCw,
-  Send, Settings, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wifi, WifiOff, X, Zap,
+  Activity, AlertCircle, ArrowUpRight, BrainCircuit, CheckCircle2, ChevronLeft,
+  ChevronRight, Code2, Database, FileCode2, FileText, FolderGit2, FolderOpen,
+  Github, LoaderCircle, MessageSquare, Plus, RefreshCw, Send, Settings,
+  ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wifi, WifiOff, X, Zap,
 } from 'lucide-react';
 import {
   approveProposal, checkHealth, getAgentActivity, getApiBaseUrl, getEvolutionStatus,
@@ -331,7 +331,7 @@ export default function App() {
                 ))}
                 {proposals.map((proposal) => (
                   <article className="proposal-card" key={proposal.id}>
-                    <div className="proposal-head"><span className="proposal-icon"><GitPullRequestIcon /></span><div><b>Kod değişikliği önerisi</b><small>{proposal.fullName} · {proposal.path}</small></div><span className={`proposal-state ${proposal.status}`}>{proposal.status === 'approved' ? 'Onaylandı' : 'İnceleme gerekli'}</span></div>
+                    <div className="proposal-head"><span className="proposal-icon"><Github size={17} /></span><div><b>Kod değişikliği önerisi</b><small>{proposal.fullName} · {proposal.path}</small></div><span className={`proposal-state ${proposal.status}`}>{proposal.status === 'approved' ? 'Onaylandı' : 'İnceleme gerekli'}</span></div>
                     <p>{proposal.summary}</p>
                     <details><summary>Dosya değişikliğini incele</summary><div className="diff-grid"><div><small>ÖNCEKİ</small><pre>{proposal.originalContent || 'Yeni dosya'}</pre></div><div><small>ÖNERİLEN</small><pre>{proposal.proposedContent}</pre></div></div></details>
                     {proposal.approvalError && <div className="inline-error"><AlertCircle size={14} />{proposal.approvalError}</div>}
@@ -426,8 +426,4 @@ export default function App() {
       )}
     </div>
   );
-}
-
-function GitPullRequestIcon() {
-  return <Github size={17} />;
 }

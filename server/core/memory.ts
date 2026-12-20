@@ -129,7 +129,7 @@ export async function recordFeedback(input: {
       : input.rating === 'helpful'
         ? 'The user marked this response as helpful. Preserve the approach used for similar tasks.'
         : 'The user marked this response as not helpful. Re-check assumptions and ask for clearer evidence on similar tasks.';
-    lesson = {
+    const created: MemoryLesson = {
       id: randomUUID(),
       createdAt: new Date().toISOString(),
       sourceTurnId: input.turnId,
@@ -137,7 +137,8 @@ export async function recordFeedback(input: {
       note,
       lesson: lessonText,
     };
-    return { ...current, lessons: [...current.lessons, lesson].slice(-500) };
+    lesson = created;
+    return { ...current, lessons: [...current.lessons, created].slice(-500) };
   });
   if (!lesson) throw new Error('Could not create the feedback lesson.');
   return lesson;

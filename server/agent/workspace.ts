@@ -3,7 +3,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { config } from '../config';
 
 const blockedDirectories = new Set(['.git', 'node_modules', '.zuno-data', 'dist', 'build', '.next', 'vendor']);
-const textExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.txt', '.py', '.kt', '.java', '.xml', '.yaml', '.yml', '.toml', '.css', '.html', '.sh', '.gradle', '.properties', '.sql']);
+const textExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.txt', '.py', '.kt', '.kts', '.java', '.xml', '.yaml', '.yml', '.toml', '.css', '.html', '.sh', '.gradle', '.properties', '.sql']);
 const MAX_FILE_BYTES = 100_000;
 
 function assertInside(root: string, target: string): void {
@@ -50,11 +50,11 @@ async function walk(directory: string, root: string, output: Array<{ path: strin
   }
 }
 
-export async function listWorkspaceFiles(): Promise<{ root: string; files: Array<{ path: string; size: number }> }> {
+export async function listWorkspaceFiles(): Promise<{ files: Array<{ path: string; size: number }> }> {
   const root = await workspaceRoot();
   const files: Array<{ path: string; size: number }> = [];
   await walk(root, root, files, 0);
-  return { root, files };
+  return { files };
 }
 
 export async function readWorkspaceFile(path: string): Promise<{ path: string; size: number; content: string }> {
