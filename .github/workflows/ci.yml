@@ -27,3 +27,5 @@ jobs:
         run: npm test
       - name: Type-check and build
         run: npm run build
+      - name: Validate Cloudflare Workers Static Assets package
+        run: npx wrangler deploy --dry-run
