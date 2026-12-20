@@ -45,16 +45,18 @@ export async function checkHealth(): Promise<HealthResponse> {
   return readJson<HealthResponse>(await fetch(apiUrl('/api/health')));
 }
 
-export async function getMemoryStatus(): Promise<{ turnCount: number; lessonCount: number; latestTurnAt: string | null }> {
-  return readJson(await fetch(apiUrl('/api/memory'), { cache: 'no-store' }));
+export async function getMemoryStatus(): Promise<{ turnCount: number; lessonCount: number; latestTurnAt: string | null; lessons: Array<{ id: string; createdAt: string; rating: 'helpful' | 'not_helpful'; lesson: string; note: string }> }> {
+  return readJson<{ turnCount: number; lessonCount: number; latestTurnAt: string | null; lessons: Array<{ id: string; createdAt: string; rating: 'helpful' | 'not_helpful'; lesson: string; note: string }> }>(
+    await fetch(apiUrl('/api/memory'), { cache: 'no-store' })
+  );
 }
 
 export async function getEvolutionStatus(): Promise<Record<string, unknown>> {
-  return readJson(await fetch(apiUrl('/api/evolution'), { cache: 'no-store' }));
+  return readJson<Record<string, unknown>>(await fetch(apiUrl('/api/evolution'), { cache: 'no-store' }));
 }
 
 export async function submitLearningFeedback(turnId: string, rating: 'helpful' | 'not_helpful', note = ''): Promise<{ saved: boolean }> {
-  return readJson(await fetch(apiUrl('/api/learning/feedback'), {
+  return readJson<{ saved: boolean }>(await fetch(apiUrl('/api/learning/feedback'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ turnId, rating, note }),
